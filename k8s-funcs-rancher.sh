@@ -33,13 +33,16 @@
 
 # jq helpers: memory quantities -> bytes, CPU quantities -> millicores, per-pod request and limit sums
 _K8S_JQ_DEFS='
-  def bytes: if . == null then 0 else
-    capture("(?<n>[0-9.]+)(?<u>[A-Za-z]*)")
-    | (.n|tonumber) * ({"":1,"k":1e3,"K":1e3,"M":1e6,"G":1e9,"T":1e12,
-        "Ki":1024,"Mi":1048576,"Gi":1073741824,"Ti":1099511627776}[.u] // 1) end;
-  def millicores: if . == null then 0
-    elif endswith("m") then (.[:-1] | tonumber)
-    else (tonumber * 1000) end;
+  # any Kubernetes quantity (100m, 2, 1.5Gi, 200Mi, 1e3, 3k) times $scale; null or unparseable -> 0, never an error
+  def qty($scale): if . == null then 0 else
+    [tostring | capture("^\\s*(?<n>[+-]?[0-9.]+(?:[eE][+-]?[0-9]+)?)(?<u>[A-Za-z]*)\\s*$")]
+    | if length == 0 then 0 else .[0] | (.n | tonumber? // 0) as $n
+      | if .u == "m" then $n * $scale / 1000
+        else $n * $scale * ({"":1,"k":1e3,"K":1e3,"M":1e6,"G":1e9,"T":1e12,"P":1e15,"E":1e18,
+               "Ki":1024,"Mi":1048576,"Gi":1073741824,"Ti":1099511627776,"Pi":1125899906842624,
+               "Ei":1152921504606846976}[.u] // 0) end end end;
+  def bytes: qty(1);
+  def millicores: qty(1000);
   def podmem:    [.spec.containers[].resources.requests.memory | bytes] | add // 0;
   def podcpu:    [.spec.containers[].resources.requests.cpu | millicores] | add // 0;
   def podmemlim: [.spec.containers[].resources.limits.memory | bytes] | add // 0;
@@ -403,7 +406,7 @@ _K8S_DASH_JQ='
           roles: ([(.metadata.labels // {}) | keys[] | select(startswith("node-role.kubernetes.io/"))
                    | ltrimstr("node-role.kubernetes.io/")] | join(",")),
           cpu_alloc: (.status.allocatable.cpu | millicores), mem_alloc: (.status.allocatable.memory | bytes),
-          pod_cap: (.status.allocatable.pods // "0" | tonumber), pods: ($p | length),
+          pod_cap: (.status.allocatable.pods | qty(1)), pods: ($p | length),
           cpu_req: ([$p[].cpu_req] | add // 0), cpu_lim: ([$p[].cpu_lim] | add // 0),
           mem_req: ([$p[].mem_req] | add // 0), mem_lim: ([$p[].mem_lim] | add // 0),
           cpu_used: ($un[$n].cpu // null), mem_used: ($un[$n].mem // null)}]}
